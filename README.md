@@ -1,148 +1,377 @@
-# 📄 AI Invoice Processing — Traitement intelligent des factures
+# AI Invoice Processing
+## Automatisation intelligente du traitement des factures fournisseurs
 
-Pipeline automatisé qui reçoit des factures PDF, en extrait les données via IA (Groq / Gemini en fallback), applique des règles métier de validation, classe chaque facture (`OK` / `A_VERIFIER` / `BLOQUE`), l'enregistre en base PostgreSQL, envoie des alertes email ciblées, et alimente un dashboard Metabase orienté décision.
-## Valeur métier
+## 📌 Présentation du projet
 
-- **Automatisation totale** pour les factures conformes (aucune intervention humaine)
-- **Détection d'anomalies financières** avant paiement : incohérences de calcul, SIRET invalides, montants atypiques
-- **Traçabilité complète** : chaque décision IA est horodatée, justifiée et conservée pour audit
-- **Résilience** : bascule automatique sur un second modèle IA en cas de panne, alerte immédiate en cas d'échec
-- **Priorisation intelligente** : les factures à risque sont classées par montant, l'humain traite d'abord ce qui compte le plus
-- **Pilotage en temps réel** via un dashboard décisionnel unique
-- **Gain de temps estimé** : plusieurs heures/semaine de saisie manuelle évitées (à valider avec le volume réel d'Antoine)
-## Architecture
+AI Invoice Processing est un Proof of Concept (PoC) d'une solution d'automatisation intelligente destinée aux cabinets d'expertise comptable.
+
+L'objectif est de démontrer comment l'intelligence artificielle et l'automatisation peuvent simplifier le traitement quotidien des factures fournisseurs :
+
+- réception et lecture automatique des factures PDF,
+- extraction intelligente des informations comptables,
+- contrôle automatique des règles métier,
+- détection des anomalies avant paiement,
+- classement selon le niveau de risque,
+- notification des collaborateurs uniquement lorsque cela est nécessaire,
+- suivi global via un dashboard décisionnel.
+
+L'objectif n'est pas de remplacer l'expertise comptable humaine, mais de réduire les tâches répétitives et permettre aux collaborateurs de se concentrer sur les opérations à plus forte valeur ajoutée.
+
+---
+
+## 🎯 Objectifs métier
+
+Le système permet de :
+
+✅ Automatiser les factures conformes sans intervention humaine.
+
+✅ Détecter les erreurs potentielles avant traitement :
+- incohérence entre HT + TVA et TTC,
+- SIRET invalide,
+- montant inhabituel,
+- informations obligatoires manquantes.
+
+✅ Conserver une traçabilité complète :
+- données extraites,
+- règles appliquées,
+- statut final,
+- date de traitement.
+
+✅ Prioriser le travail humain :
+- les factures normales sont traitées automatiquement,
+- les factures présentant un risque sont remontées aux collaborateurs.
+
+✅ Fournir une vision globale de l'activité grâce à un dashboard de pilotage.
+
+---
+
+## 🏗️ Architecture générale
 
 ```
-Facture PDF
-    │
-    ▼
-Extract from File (n8n)
-    │
-    ▼
-Extraction IA (Groq llama-3.3-70b-versatile → fallback Gemini 2.0 Flash)
-    │
-    ▼
-Normalisation + validation métier (Code JS)
-    │
-    ▼
-Détection doublon (Postgres)
-    │
-    ▼
-Switch statut
-    ├── OK          → Insertion Postgres
-    ├── A_VERIFIER  → Insertion Postgres → Email alerte ⚠️
-    └── BLOQUE      → Insertion Postgres → Email alerte 🔴
-    │
-    ▼
-Résumé KPI du jour (attend les 3 branches) → Email récapitulatif 📊
-    │
-    ▼
-Dashboard Metabase (temps réel)
+                Facture PDF
+                     |
+                     ▼
+          Extraction du contenu PDF
+                     |
+                     ▼
+         Analyse IA (LLM Extraction)
+      Groq Llama 3.3 → Gemini Fallback
+                     |
+                     ▼
+      Normalisation + règles métier JS
+                     |
+                     ▼
+          Détection des doublons
+                     |
+                     ▼
+             Classification
+
+          🟢 OK
+          Automatique
+
+          🟠 A_VERIFIER
+          Contrôle humain nécessaire
+
+          🔴 BLOQUE
+          Correction obligatoire
+
+                     |
+                     ▼
+            PostgreSQL Database
+                     |
+                     ▼
+          Notifications Email
+                     |
+                     ▼
+           Dashboard Metabase
 ```
 
-## Stack technique
+---
 
-| Composant | Rôle |
+## ⚙️ Fonctionnement du workflow
+
+### 1. Réception du document
+
+Le workflow récupère les factures PDF depuis un espace local.
+
+En environnement de production, cette étape peut être connectée à :
+
+- une boîte email professionnelle,
+- un dossier partagé,
+- un espace cloud sécurisé.
+
+---
+
+### 2. Extraction intelligente
+
+Le document est analysé par un modèle d'intelligence artificielle.
+
+Les informations extraites :
+
+- fournisseur,
+- SIRET,
+- numéro de facture,
+- date,
+- pays fournisseur,
+- montant HT,
+- taux TVA,
+- montant TVA,
+- montant TTC.
+
+Le système demande une sortie JSON structurée afin de garantir un traitement fiable.
+
+---
+
+### 3. Validation métier automatique
+
+Une couche de règles JavaScript vérifie la cohérence des données.
+
+Contrôles réalisés :
+
+**Vérification mathématique**
+
+```
+Total HT + TVA = Total TTC
+```
+
+avec une tolérance de quelques centimes.
+
+**Validation SIRET**
+
+Contrôle du format français :
+
+```
+14 chiffres obligatoires
+```
+
+**Contrôle TVA**
+
+Détection des incohérences potentielles selon le pays fournisseur.
+
+**Analyse du risque financier**
+
+Les montants importants sont automatiquement signalés.
+
+---
+
+### 4. Classification intelligente
+
+Chaque facture reçoit un statut :
+
+**🟢 OK**
+
+Aucune anomalie détectée.
+
+→ Enregistrement automatique.
+
+**🟠 A_VERIFIER**
+
+Une anomalie potentielle existe.
+
+Exemples :
+- montant élevé,
+- information inhabituelle,
+- contrôle complémentaire nécessaire.
+
+→ Enregistrement + notification email.
+
+**🔴 BLOQUE**
+
+Une erreur importante empêche la validation.
+
+Exemples :
+- numéro de facture absent,
+- incohérence comptable majeure.
+
+→ Blocage + alerte urgente.
+
+---
+
+## 🗄️ Base de données PostgreSQL
+
+Toutes les factures sont enregistrées avec leur historique.
+
+Table principale : `factures`
+
+Champs principaux :
+
+| Champ | Description |
 |---|---|
-| **n8n** | Orchestration du workflow |
-| **Groq API** (`llama-3.3-70b-versatile`) | Extraction principale des données de facture |
-| **Gemini API** (`gemini-2.0-flash`) | Fallback en cas d'erreur/rate limit Groq |
-| **PostgreSQL 16** | Stockage des factures traitées |
-| **Metabase** | Dashboard de pilotage |
-| **SMTP** | Notifications email par statut |
-| **Docker** | Conteneurisation (n8n, postgres, metabase) |
+| fournisseur | Nom du fournisseur |
+| siret | Identifiant entreprise |
+| numero_facture | Référence facture |
+| date_facture | Date du document |
+| pays_fournisseur | Pays |
+| total_ht | Montant HT |
+| tva_taux | Taux TVA |
+| tva_montant | TVA |
+| total_ttc | Montant TTC |
+| statut | OK / A_VERIFIER / BLOQUE |
+| alertes | Justifications des anomalies |
+| date_traitement | Historique du traitement |
 
-## Règles métier
+Une contrainte d'unicité empêche le traitement multiple d'une même facture :
 
-Une facture est classée selon :
+```
+(fournisseur, numero_facture)
+```
 
-- **OK** — aucune anomalie détectée
-- **A_VERIFIER** — anomalie mineure (montant élevé > 5000€, TVA inhabituelle, SIRET suspect...) mais insérée en base avec alerte
-- **BLOQUE** — champ obligatoire manquant ou incohérence `HT + TVA ≠ TTC`
+---
 
-Contrainte d'unicité en base : `(fournisseur, numero_facture)` — les doublons sont ignorés (`ON CONFLICT DO NOTHING`) après vérification explicite en amont du workflow.
+## 🔐 Sécurité et fiabilité
 
-## Structure du dépôt
+Le projet intègre plusieurs bonnes pratiques :
+
+- Credentials API séparés du workflow.
+- Clés sensibles non exposées.
+- Requêtes SQL paramétrées.
+- Traçabilité des décisions.
+- Gestion des erreurs API.
+- Système de fallback IA en cas d'indisponibilité du modèle principal.
+
+---
+
+## 📊 Dashboard Metabase
+
+Le dashboard permet un pilotage simple de l'activité.
+
+Indicateurs disponibles :
+
+**Volume de traitement**
+- Nombre total de factures traitées.
+- Évolution quotidienne.
+- Montant financier traité.
+
+**Qualité automatique**
+- Nombre de factures validées automatiquement.
+- Nombre de factures nécessitant une vérification.
+- Nombre de factures bloquées.
+
+**Analyse financière**
+- Total TTC traité.
+- TVA totale.
+- Factures à risque.
+
+**Performance**
+- Taux d'automatisation.
+- Réduction des tâches répétitives.
+
+---
+
+## 🛠️ Stack technique
+
+| Technologie | Utilisation |
+|---|---|
+| n8n | Orchestration du workflow |
+| Groq API | Extraction IA principale |
+| Gemini API | Modèle de secours |
+| PostgreSQL 16 | Stockage sécurisé |
+| Metabase | Dashboard décisionnel |
+| SMTP | Notifications email |
+| Docker | Déploiement local |
+
+---
+
+## 📂 Structure du projet
 
 ```
 .
 ├── n8n/
-│   └── workflow.json          # Export du workflow n8n (import direct)
+│   └── workflow.json
+│
 ├── metabase/
-│   └── create_dashboard.py    # Script de création automatique du dashboard
+│   └── create_dashboard.py
+│
 ├── sql/
-│   └── schema.sql             # Structure de la table `factures`
+│   └── schema.sql
+│
 └── README.md
 ```
 
-## Installation
+---
 
-### 1. Prérequis
+## 🚀 Installation
+
+### Prérequis
+
 - Docker + Docker Compose
-- Une clé API [Groq](https://console.groq.com) et une clé [Gemini](https://ai.google.dev)
-- Un compte SMTP pour l'envoi des emails
+- Clé API Groq
+- Clé API Gemini
+- Configuration SMTP
 
-### 2. Base de données
+### Base de données
+
+Créer la table :
 
 ```sql
 CREATE TABLE factures (
-    id               SERIAL PRIMARY KEY,
-    fournisseur      TEXT,
-    siret            TEXT,
-    numero_facture   TEXT,
-    date_facture     TEXT,
+    id SERIAL PRIMARY KEY,
+    fournisseur TEXT,
+    siret TEXT,
+    numero_facture TEXT,
+    date_facture TEXT,
     pays_fournisseur TEXT,
-    total_ht         NUMERIC(12,2),
-    tva_taux         NUMERIC(5,2),
-    tva_montant      NUMERIC(12,2),
-    total_ttc        NUMERIC(12,2),
-    statut           TEXT,
-    alertes          JSONB,
-    date_traitement  TIMESTAMP DEFAULT NOW(),
-    traite_le        TIMESTAMP,
+    total_ht NUMERIC(12,2),
+    tva_taux NUMERIC(5,2),
+    tva_montant NUMERIC(12,2),
+    total_ttc NUMERIC(12,2),
+    statut TEXT,
+    alertes JSONB,
+    date_traitement TIMESTAMP DEFAULT NOW(),
+    traite_le TIMESTAMP,
     CONSTRAINT unique_facture UNIQUE (fournisseur, numero_facture)
 );
 ```
 
-### 3. Import du workflow n8n
+---
 
-1. Ouvrir n8n → **Import from File** → sélectionner `n8n/workflow.json`
-2. Configurer les credentials : Postgres, Groq (Header Auth), Gemini (Header Auth), SMTP
-3. Déposer les PDF à traiter dans `/home/node/.n8n-files/factures/`
-4. Exécuter le workflow (`Execute workflow`)
+## 📧 Notifications
 
-### 4. Dashboard Metabase
-
-```bash
-export METABASE_URL="http://localhost:3001"
-export METABASE_USER="ton_email_admin"
-export METABASE_PASSWORD="ton_mot_de_passe"
-pip install requests --break-system-packages
-python3 metabase/create_dashboard.py
-```
-
-Crée automatiquement 8 cartes (factures traitées, volume financier, TVA, taux d'automatisation, temps économisé estimé, répartition des décisions IA, factures à risque, activité quotidienne) et le dashboard complet, prêts pour une démo.
-
-## Notifications email
-
-| Statut | Email envoyé |
+| Situation | Action |
 |---|---|
-| OK | Aucun |
-| A_VERIFIER | ⚠️ Alerte + facture quand même insérée |
-| BLOQUE | 🔴 Alerte urgente, correction manuelle requise |
-| Tous | 📊 Récapitulatif quotidien cumulé (montants, TVA, répartition) |
+| Facture OK | Traitement automatique |
+| Facture A_VERIFIER | Email d'alerte |
+| Facture BLOQUE | Email urgent |
+| Traitement quotidien | Rapport KPI |
 
-## Statut du projet
+---
 
-- [x] Pipeline IA (Groq + fallback Gemini)
-- [x] Validation métier et classification
-- [x] Insertion PostgreSQL propre (`RETURNING *`, pas de doublon)
-- [x] Emails par statut avec les bonnes données
-- [x] KPI quotidien synchronisé (Merge avant calcul)
-- [x] Dashboard Metabase scriptable
-- [ ] Filtre de date global sur le dashboard
-- [ ] Historique de vérification manuelle (colonne `verifie_le`)
+## ✅ État actuel du projet
 
-## Licence
+✔ Pipeline complet PDF → IA → Validation → Base de données
 
-Projet privé — usage interne.
+✔ Extraction intelligente des données
+
+✔ Classification automatique des factures
+
+✔ Détection des anomalies
+
+✔ Détection des doublons
+
+✔ Notifications email
+
+✔ Dashboard Metabase
+
+✔ Fallback IA Groq → Gemini
+
+✔ Déploiement Docker local
+
+---
+
+## 🔮 Évolutions possibles
+
+Cette base peut évoluer vers une solution intégrée :
+
+- connexion aux logiciels comptables existants,
+- réception automatique par email,
+- OCR avancé pour documents scannés,
+- validation humaine avec historique,
+- système RAG pour interroger les règles internes du cabinet.
+
+---
+
+## Conclusion
+
+Ce Proof of Concept démontre comment l'intelligence artificielle peut devenir un assistant opérationnel pour un cabinet comptable :
+
+**Automatiser ce qui est répétitif, sécuriser ce qui est critique, et laisser l'expert se concentrer sur la décision.**
