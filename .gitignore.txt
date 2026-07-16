@@ -1,0 +1,23 @@
+# n8n
+.n8n/
+
+# Docker
+*.log
+
+# Environment
+.env
+
+# Python
+__pycache__/
+*.pyc
+
+# Node
+node_modules/
+
+# Database
+*.sql
+*.sqlite
+
+# OS
+.DS_Store
+Thumbs.db

@@ -1,0 +1,858 @@
+{
+  "name": "n8n-invoice-ai-agent",
+  "nodes": [
+    {
+      "parameters": {},
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        -1296,
+        624
+      ],
+      "id": "1d3d63a2-5363-4771-b6fc-021c06ff21f2",
+      "name": "When clicking ‘Execute workflow’"
+    },
+    {
+      "parameters": {
+        "fileSelector": "/home/node/.n8n-files/factures/*.pdf",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.readWriteFile",
+      "typeVersion": 1.1,
+      "position": [
+        -1072,
+        624
+      ],
+      "id": "c070a94d-be5e-4eca-ad74-a3fd1edf99cb",
+      "name": "Read/Write Files from Disk"
+    },
+    {
+      "parameters": {
+        "operation": "pdf",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.extractFromFile",
+      "typeVersion": 1.1,
+      "position": [
+        -896,
+        624
+      ],
+      "id": "2a94246b-1492-42db-8bba-e26c7e614b33",
+      "name": "Extract from File"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.groq.com/openai/v1/chat/completions",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({model: \"llama-3.3-70b-versatile\", temperature: 0, response_format: {type: \"json_object\"}, messages: [{role: \"user\", content: \"Analyse cette facture et retourne UNIQUEMENT un JSON valide avec exactement ces cles: {\\\"fournisseur\\\":\\\"\\\",\\\"siret\\\":\\\"\\\",\\\"numero_facture\\\":\\\"\\\",\\\"date_facture\\\":\\\"\\\",\\\"pays_fournisseur\\\":\\\"\\\",\\\"total_ht\\\":0,\\\"tva_taux\\\":0,\\\"tva_montant\\\":0,\\\"total_ttc\\\":0}\\nNe suppose jamais un taux de TVA par defaut : indique le taux reellement present sur la facture.\\n\\nTexte:\\n\" + $json.text}]}) }}",
+        "options": {
+          "timeout": 30000
+        }
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.4,
+      "position": [
+        -704,
+        624
+      ],
+      "id": "d2b742c6-8faa-403f-b122-1f4b44b7982c",
+      "name": "HTTP Request",
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "a6s1eGPbeyyMiZKf",
+          "name": "Header Auth account"
+        }
+      },
+      "continueOnFail": true
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "err-check-1",
+              "leftValue": "={{ $json.error }}",
+              "rightValue": "",
+              "operator": {
+                "type": "string",
+                "operation": "exists",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "or"
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        -352,
+        784
+      ],
+      "id": "a3735e61-3b76-418d-8f5e-87775919a6cb",
+      "name": "Erreur API Groq ?"
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "const raw = $json.choices[0].message.content;\nconst cleaned = raw.replace(/```json/g, '').replace(/```/g, '').trim();\n\nlet facture;\ntry {\n  facture = JSON.parse(cleaned);\n} catch(e) {\n  return { statut: 'BLOQUE', alertes: ['Erreur parsing: ' + e.message] };\n}\n\nconst alertes = [];\n\nconst champs = ['fournisseur','numero_facture','date_facture','total_ht','total_ttc'];\nfor (const c of champs) {\n  if (!facture[c] && facture[c] !== 0) alertes.push('Champ manquant: ' + c);\n}\n\nif (facture.total_ht && facture.tva_montant && facture.total_ttc) {\n  const calc = Math.round((Number(facture.total_ht) + Number(facture.tva_montant)) * 100) / 100;\n  if (Math.abs(calc - Number(facture.total_ttc)) > 0.05) {\n    alertes.push('Incoherence HT+TVA=' + calc + ' TTC=' + facture.total_ttc);\n  }\n}\n\nif (Number(facture.tva_taux) === 20 && facture.pays_fournisseur && facture.pays_fournisseur !== 'France') {\n  alertes.push('TVA 20% inhabituelle pour ' + facture.pays_fournisseur);\n}\n\nif (Number(facture.total_ttc) > 5000) {\n  alertes.push('Montant eleve: ' + facture.total_ttc + ' > 5000');\n}\n\nif (facture.siret && !/^\\d{14}$/.test(String(facture.siret).replace(/\\s/g, ''))) {\n  alertes.push('SIRET invalide (14 chiffres attendus): ' + facture.siret);\n}\n\nlet statut = 'OK';\nif (alertes.length > 0) statut = 'A_VERIFIER';\nif (alertes.some(a => a.includes('manquant') || a.includes('Incoherence'))) statut = 'BLOQUE';\n\nreturn {\n  fournisseur: String(facture.fournisseur || ''),\n  siret: String(facture.siret || ''),\n  numero_facture: String(facture.numero_facture || ''),\n  date_facture: String(facture.date_facture || ''),\n  pays_fournisseur: String(facture.pays_fournisseur || ''),\n  total_ht: Number(facture.total_ht || 0),\n  tva_taux: Number(facture.tva_taux || 0),\n  tva_montant: Number(facture.tva_montant || 0),\n  total_ttc: Number(facture.total_ttc || 0),\n  statut: statut,\n  alertes: alertes\n};"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -352,
+        624
+      ],
+      "id": "8db023ae-8f5b-43c1-a241-16b2ab325b23",
+      "name": "Code in JavaScript"
+    },
+    {
+      "parameters": {
+        "rules": {
+          "values": [
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 3
+                },
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.statut }}",
+                    "rightValue": "OK",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    },
+                    "id": "3de0bdcb-9aa0-4735-a03a-5e9f9223d5ee"
+                  }
+                ],
+                "combinator": "and"
+              }
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 3
+                },
+                "conditions": [
+                  {
+                    "id": "f905176f-4849-44cd-bb91-b00d8b646fc0",
+                    "leftValue": "={{ $json.statut }}",
+                    "rightValue": "A_VERIFIER",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals",
+                      "name": "filter.operator.equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              }
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 3
+                },
+                "conditions": [
+                  {
+                    "id": "2e829094-0170-42c4-aea6-bd09d204ef5a",
+                    "leftValue": "={{ $json.statut }}",
+                    "rightValue": "BLOQUE",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals",
+                      "name": "filter.operator.equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              }
+            }
+          ]
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.4,
+      "position": [
+        -112,
+        512
+      ],
+      "id": "908138fd-ccea-48c1-b6cb-aa504ae100b8",
+      "name": "Switch"
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO factures (\nfournisseur,\nsiret,\nnumero_facture,\ndate_facture,\npays_fournisseur,\ntotal_ht,\ntva_taux,\ntva_montant,\ntotal_ttc,\nstatut,\nalertes,\ntraite_le\n)\nVALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,NOW())\nON CONFLICT (fournisseur, numero_facture)\nDO NOTHING\nRETURNING *;",
+        "options": {
+          "queryReplacement": "={{ [$json.fournisseur, $json.siret, $json.numero_facture, $json.date_facture, $json.pays_fournisseur, $json.total_ht, $json.tva_taux, $json.tva_montant, $json.total_ttc, $json.statut, JSON.stringify($json.alertes)] }}"
+        }
+      },
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        64,
+        448
+      ],
+      "id": "00be2067-33b2-45dd-a300-e43d2d554e31",
+      "name": "Insertion facture OK",
+      "credentials": {
+        "postgres": {
+          "id": "q9ILjDz70MXKnUhY",
+          "name": "Postgres account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO factures (\nfournisseur,\nsiret,\nnumero_facture,\ndate_facture,\npays_fournisseur,\ntotal_ht,\ntva_taux,\ntva_montant,\ntotal_ttc,\nstatut,\nalertes,\ntraite_le\n)\nVALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,NOW())\nON CONFLICT (fournisseur, numero_facture)\nDO NOTHING\nRETURNING *;",
+        "options": {
+          "queryReplacement": "={{ [$json.fournisseur, $json.siret, $json.numero_facture, $json.date_facture, $json.pays_fournisseur, $json.total_ht, $json.tva_taux, $json.tva_montant, $json.total_ttc, $json.statut, JSON.stringify($json.alertes)] }}"
+        }
+      },
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        64,
+        608
+      ],
+      "id": "2c60d7d3-923e-4d34-89f1-9756c6cdf625",
+      "name": "Insertion facture A_VERIFIER",
+      "credentials": {
+        "postgres": {
+          "id": "q9ILjDz70MXKnUhY",
+          "name": "Postgres account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO factures (\nfournisseur,\nsiret,\nnumero_facture,\ndate_facture,\npays_fournisseur,\ntotal_ht,\ntva_taux,\ntva_montant,\ntotal_ttc,\nstatut,\nalertes,\ntraite_le\n)\nVALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,NOW())\nON CONFLICT (fournisseur, numero_facture)\nDO NOTHING\nRETURNING *;",
+        "options": {
+          "queryReplacement": "={{ [$json.fournisseur, $json.siret, $json.numero_facture, $json.date_facture, $json.pays_fournisseur, $json.total_ht, $json.tva_taux, $json.tva_montant, $json.total_ttc, $json.statut, JSON.stringify($json.alertes)] }}"
+        }
+      },
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        64,
+        800
+      ],
+      "id": "71e969f3-0072-40af-831f-357539f59058",
+      "name": "Insertion facture BLOQUE",
+      "credentials": {
+        "postgres": {
+          "id": "q9ILjDz70MXKnUhY",
+          "name": "Postgres account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "fromEmail": "ensit.meguebli.yosra@gmail.com",
+        "toEmail": "yosra.meguebli@yahoo.fr",
+        "subject": "=⚠️ Facture à vérifier : {{ $json.fournisseur }} - N°{{ $json.numero_facture }}",
+        "html": "=<h2 style=\"color:#e6a817;\">⚠️ Facture à vérifier</h2><p><b>Fournisseur :</b> {{ $json.fournisseur }}<br><b>N° facture :</b> {{ $json.numero_facture }}<br><b>Date :</b> {{ $json.date_facture }}<br><b>Pays :</b> {{ $json.pays_fournisseur }}</p><p><b>Total HT :</b> {{ $json.total_ht }} €<br><b>TVA ({{ $json.tva_taux }}%) :</b> {{ $json.tva_montant }} €<br><b>Total TTC :</b> {{ $json.total_ttc }} €</p><p><b>Points à vérifier :</b></p><ul>{{ $json.alertes.map(a => '<li>' + a + '</li>').join('') }}</ul><p>Cette facture a tout de même été enregistrée en base avec le statut <b>A_VERIFIER</b>. Merci de la contrôler manuellement.</p>",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.emailSend",
+      "typeVersion": 2.1,
+      "position": [
+        576,
+        672
+      ],
+      "id": "8d5df6ca-e1ab-4703-865c-0892f48e8266",
+      "name": "Email alerte A_VERIFIER",
+      "webhookId": "6533f81c-c928-4f0e-a414-dceee3c633b0",
+      "credentials": {
+        "smtp": {
+          "id": "X6nSIk8CfXeAtjGk",
+          "name": "SMTP account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "fromEmail": "ensit.meguebli.yosra@gmail.com",
+        "toEmail": "yosra.meguebli@yahoo.fr",
+        "subject": "=🔴 URGENT - Facture BLOQUÉE : {{ $json.fournisseur }} - N°{{ $json.numero_facture }}",
+        "html": "=<h2 style=\"color:#d9363e;\">🔴 Facture BLOQUÉE - action requise</h2><p><b>Fournisseur :</b> {{ $json.fournisseur }}<br><b>N° facture :</b> {{ $json.numero_facture }}<br><b>Date :</b> {{ $json.date_facture }}<br><b>Pays :</b> {{ $json.pays_fournisseur }}</p><p><b>Total HT :</b> {{ $json.total_ht }} €<br><b>TVA ({{ $json.tva_taux }}%) :</b> {{ $json.tva_montant }} €<br><b>Total TTC :</b> {{ $json.total_ttc }} €</p><p><b>Erreurs bloquantes :</b></p><ul>{{ $json.alertes.map(a => '<li>' + a + '</li>').join('') }}</ul><p style=\"color:#d9363e;\"><b>Cette facture nécessite une correction manuelle avant traitement.</b></p>",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.emailSend",
+      "typeVersion": 2.1,
+      "position": [
+        592,
+        880
+      ],
+      "id": "5ae062b2-f57f-4849-ba2a-2bbfb8c1eee0",
+      "name": "Email alerte BLOQUE",
+      "webhookId": "b5847029-4192-42ea-ae2b-c7bae53d56ca",
+      "credentials": {
+        "smtp": {
+          "id": "X6nSIk8CfXeAtjGk",
+          "name": "SMTP account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "fromEmail": "ensit.meguebli.yosra@gmail.com",
+        "toEmail": "yosra.meguebli@yahoo.fr",
+        "subject": "=🔴 Erreur API Groq lors du traitement d'une facture",
+        "html": "=<h2 style=\"color:#d9363e;\">🔴 Echec de l'appel a l'API Groq</h2><p>Le traitement automatique d'une facture a echoue lors de l'appel a l'API d'analyse.</p><p><b>Detail de l'erreur :</b><br>{{ JSON.stringify($json.error || $json) }}</p><p>Le fichier PDF concerne n'a pas ete enregistre en base et doit etre retraite manuellement.</p>",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.emailSend",
+      "typeVersion": 2.1,
+      "position": [
+        272,
+        1072
+      ],
+      "id": "ea10d4c7-0486-47f3-8a5b-4d4ac1220e16",
+      "name": "Email alerte Erreur API Groq",
+      "webhookId": "91551234-dabb-463d-833f-c8df2eaf3a11",
+      "credentials": {
+        "smtp": {
+          "id": "X6nSIk8CfXeAtjGk",
+          "name": "SMTP account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT \nCOUNT(*) AS nb,\n$1 AS numero_facture_original,\n$2 AS fournisseur_original\nFROM factures\nWHERE numero_facture = $1\nAND fournisseur = $2;",
+        "options": {
+          "queryReplacement": "={{ [$json.numero_facture, $json.fournisseur] }}"
+        }
+      },
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        -128,
+        176
+      ],
+      "id": "599aaa95-884a-4675-80a7-339a3e31bc50",
+      "name": "Verifier doublon",
+      "credentials": {
+        "postgres": {
+          "id": "q9ILjDz70MXKnUhY",
+          "name": "Postgres account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "f126cdad-576b-49e8-a6e1-836ad414b5da",
+              "leftValue": "={{ Number($json.nb) }}",
+              "rightValue": 0,
+              "operator": {
+                "type": "number",
+                "operation": "gt"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        176,
+        176
+      ],
+      "id": "88fe6da3-56a9-46fa-9138-eefd6dfa732c",
+      "name": "Facture deja en base ?"
+    },
+    {
+      "parameters": {},
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [
+        352,
+        144
+      ],
+      "id": "97177087-0704-42e0-ba60-95be5bc26b1d",
+      "name": "Doublon ignore"
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT\n  COUNT(*) AS total,\n  COUNT(*) FILTER (WHERE statut = 'OK') AS nb_ok,\n  COUNT(*) FILTER (WHERE statut = 'A_VERIFIER') AS nb_a_verifier,\n  COUNT(*) FILTER (WHERE statut = 'BLOQUE') AS nb_bloque,\n  COALESCE(SUM(total_ttc), 0) AS total_ttc,\n  COALESCE(SUM(tva_montant), 0) AS total_tva\nFROM factures\nWHERE traite_le::date = CURRENT_DATE;",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        1328,
+        672
+      ],
+      "id": "5100053a-5ae9-4d6b-88d6-21012eb6c080",
+      "name": "Resume KPI du jour",
+      "executeOnce": true,
+      "credentials": {
+        "postgres": {
+          "id": "q9ILjDz70MXKnUhY",
+          "name": "Postgres account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "fromEmail": "ensit.meguebli.yosra@gmail.com",
+        "toEmail": "yosra.meguebli@yahoo.fr",
+        "subject": "=📊 Récapitulatif factures du jour - {{ $json.total }} traitées",
+        "html": "=<h2 style=\"color:#2a78d6;\">📊 Récapitulatif du jour</h2><table style=\"border-collapse:collapse;\"><tr><td style=\"padding:6px 16px 6px 0;\"><b>Total factures traitées</b></td><td>{{ $json.total }}</td></tr><tr><td style=\"padding:6px 16px 6px 0;color:#008300;\"><b>OK</b></td><td>{{ $json.nb_ok }}</td></tr><tr><td style=\"padding:6px 16px 6px 0;color:#c98500;\"><b>À vérifier</b></td><td>{{ $json.nb_a_verifier }}</td></tr><tr><td style=\"padding:6px 16px 6px 0;color:#d03b3b;\"><b>Bloquées</b></td><td>{{ $json.nb_bloque }}</td></tr><tr><td style=\"padding:6px 16px 6px 0;\"><b>Montant total TTC</b></td><td>{{ Number($json.total_ttc).toFixed(2) }} €</td></tr><tr><td style=\"padding:6px 16px 6px 0;\"><b>TVA totale</b></td><td>{{ Number($json.total_tva).toFixed(2) }} €</td></tr></table><p style=\"color:#898781;font-size:13px;\">Récapitulatif cumulé sur la journée en cours.</p>",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.emailSend",
+      "typeVersion": 2.1,
+      "position": [
+        1664,
+        704
+      ],
+      "id": "4b980b15-0f2b-4232-98a5-013f3805d213",
+      "name": "Email recapitulatif KPI",
+      "webhookId": "a05ae397-3080-44ea-b4d0-8dea4508eb41",
+      "executeOnce": true,
+      "credentials": {
+        "smtp": {
+          "id": "X6nSIk8CfXeAtjGk",
+          "name": "SMTP account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": false,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "rl-check-1",
+              "leftValue": "={{ $json.error }}",
+              "rightValue": "429",
+              "operator": {
+                "type": "string",
+                "operation": "contains"
+              }
+            },
+            {
+              "id": "rl-check-2",
+              "leftValue": "={{ $json.error }}",
+              "rightValue": "rate_limit",
+              "operator": {
+                "type": "string",
+                "operation": "contains"
+              }
+            },
+            {
+              "id": "rl-check-3",
+              "leftValue": "={{ $json.error }}",
+              "rightValue": "rate limit",
+              "operator": {
+                "type": "string",
+                "operation": "contains"
+              }
+            }
+          ],
+          "combinator": "or"
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        48,
+        1056
+      ],
+      "id": "3e1a444c-24ab-4f8a-9fb0-b90ba3f4fdcd",
+      "name": "Erreur Rate Limit ?"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({contents: [{parts: [{text: \"Analyse cette facture et retourne UNIQUEMENT un JSON valide avec exactement ces cles: {\\\"fournisseur\\\":\\\"\\\",\\\"siret\\\":\\\"\\\",\\\"numero_facture\\\":\\\"\\\",\\\"date_facture\\\":\\\"\\\",\\\"pays_fournisseur\\\":\\\"\\\",\\\"total_ht\\\":0,\\\"tva_taux\\\":0,\\\"tva_montant\\\":0,\\\"total_ttc\\\":0}\\nNe suppose jamais un taux de TVA par defaut : indique le taux reellement present sur la facture.\\n\\nTexte:\\n\" + $json.text}]}], generationConfig: {temperature: 0, responseMimeType: \"application/json\"}}) }}",
+        "options": {
+          "timeout": 30000
+        }
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.4,
+      "position": [
+        240,
+        912
+      ],
+      "id": "c2295c92-ab1b-4879-a3b6-a97281e4a6e5",
+      "name": "HTTP Request - Gemini",
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "45Tln3zslltbrV4U",
+          "name": "Gemini API Key"
+        }
+      },
+      "continueOnFail": true
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "const candidate = $json.candidates && $json.candidates[0];\nconst text = candidate && candidate.content && candidate.content.parts && candidate.content.parts[0]\n  ? candidate.content.parts[0].text\n  : JSON.stringify({error: 'Reponse Gemini vide ou invalide'});\n\nreturn {\n  choices: [\n    { message: { content: text } }\n  ],\n  _source: 'gemini-fallback'\n};"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        528,
+        1088
+      ],
+      "id": "7744f599-7535-4274-a65d-0d0cb29a4619",
+      "name": "Normaliser reponse Gemini"
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "const facture = $('Code in JavaScript').all()[$itemIndex].json;\n\nreturn {\n  ...facture,\n  nb_doublon: Number($json.nb || 0)\n};"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        0,
+        0
+      ],
+      "id": "a15f0aa6-6826-4f8e-872b-6efbcdf56210",
+      "name": "Restaurer données facture"
+    },
+    {
+      "parameters": {
+        "numberInputs": 3
+      },
+      "type": "n8n-nodes-base.merge",
+      "typeVersion": 3.1,
+      "position": [
+        1088,
+        672
+      ],
+      "id": "a1c499b6-a16f-414b-a730-81cca2a74b9a",
+      "name": "Attendre toutes les insertions"
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "When clicking ‘Execute workflow’": {
+      "main": [
+        [
+          {
+            "node": "Read/Write Files from Disk",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read/Write Files from Disk": {
+      "main": [
+        [
+          {
+            "node": "Extract from File",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Extract from File": {
+      "main": [
+        [
+          {
+            "node": "HTTP Request",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "HTTP Request": {
+      "main": [
+        [
+          {
+            "node": "Erreur API Groq ?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code in JavaScript": {
+      "main": [
+        [
+          {
+            "node": "Verifier doublon",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Switch": {
+      "main": [
+        [
+          {
+            "node": "Insertion facture OK",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Insertion facture A_VERIFIER",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Insertion facture BLOQUE",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Insertion facture A_VERIFIER": {
+      "main": [
+        [
+          {
+            "node": "Attendre toutes les insertions",
+            "type": "main",
+            "index": 1
+          },
+          {
+            "node": "Email alerte A_VERIFIER",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Insertion facture BLOQUE": {
+      "main": [
+        [
+          {
+            "node": "Attendre toutes les insertions",
+            "type": "main",
+            "index": 2
+          },
+          {
+            "node": "Email alerte BLOQUE",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Erreur API Groq ?": {
+      "main": [
+        [
+          {
+            "node": "Erreur Rate Limit ?",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Code in JavaScript",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Verifier doublon": {
+      "main": [
+        [
+          {
+            "node": "Restaurer données facture",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Facture deja en base ?": {
+      "main": [
+        [
+          {
+            "node": "Doublon ignore",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Switch",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Insertion facture OK": {
+      "main": [
+        [
+          {
+            "node": "Attendre toutes les insertions",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Attendre toutes les insertions": {
+      "main": [
+        [
+          {
+            "node": "Resume KPI du jour",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Resume KPI du jour": {
+      "main": [
+        [
+          {
+            "node": "Email recapitulatif KPI",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Erreur Rate Limit ?": {
+      "main": [
+        [
+          {
+            "node": "HTTP Request - Gemini",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Email alerte Erreur API Groq",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "HTTP Request - Gemini": {
+      "main": [
+        [
+          {
+            "node": "Normaliser reponse Gemini",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Normaliser reponse Gemini": {
+      "main": [
+        [
+          {
+            "node": "Code in JavaScript",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Restaurer données facture": {
+      "main": [
+        [
+          {
+            "node": "Facture deja en base ?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate"
+  },
+  "versionId": "cff49a8a-c097-43aa-a327-e61bff09e4fa",
+  "meta": {
+    "instanceId": "286b130909ef38dd34269e1b17f7b00d304c368768f1109e65bcc8469a4a82b5"
+  },
+  "nodeGroups": [],
+  "id": "X8JgrpO6DwMLIFuT",
+  "tags": []
+}
