@@ -1,7 +1,15 @@
 # 📄 AI Invoice Processing — Traitement intelligent des factures
 
 Pipeline automatisé qui reçoit des factures PDF, en extrait les données via IA (Groq / Gemini en fallback), applique des règles métier de validation, classe chaque facture (`OK` / `A_VERIFIER` / `BLOQUE`), l'enregistre en base PostgreSQL, envoie des alertes email ciblées, et alimente un dashboard Metabase orienté décision.
+## Valeur métier
 
+- **Automatisation totale** pour les factures conformes (aucune intervention humaine)
+- **Détection d'anomalies financières** avant paiement : incohérences de calcul, SIRET invalides, montants atypiques
+- **Traçabilité complète** : chaque décision IA est horodatée, justifiée et conservée pour audit
+- **Résilience** : bascule automatique sur un second modèle IA en cas de panne, alerte immédiate en cas d'échec
+- **Priorisation intelligente** : les factures à risque sont classées par montant, l'humain traite d'abord ce qui compte le plus
+- **Pilotage en temps réel** via un dashboard décisionnel unique
+- **Gain de temps estimé** : plusieurs heures/semaine de saisie manuelle évitées (à valider avec le volume réel d'Antoine)
 ## Architecture
 
 ```
